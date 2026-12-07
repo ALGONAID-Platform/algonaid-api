@@ -7,6 +7,7 @@ import {
 import { PrismaService } from 'src/prisma/prisma.service';
 import { Role, SubmissionStatus } from '@prisma/client';
 import { BulkSaveGradesDto, UpdateSingleGradeDto } from './dto/bulk-save-grades.dto';
+import { AttendanceStatus, BulkAttendanceDto, UpdateAttendanceDto } from './dto/attendance.dto';
 
 @Injectable()
 export class GradesService {
@@ -60,6 +61,51 @@ export class GradesService {
     if (percentage >= 70) return 'C';
     if (percentage >= 60) return 'D';
     return 'F';
+  }
+
+  private async validateAttendanceTarget(courseId: number, studentId: number, lessonId: number) {
+    const [course, student, lesson, enrollment] = await Promise.all([
+      this.prisma.course.findUnique({ where: { id: courseId }, select: { id: true } }),
+      this.prisma.student.findUnique({ where: { id: studentId }, select: { id: true } }),
+      this.prisma.lesson.findFirst({ where: { id: lessonId, module: { courseId } }, select: { id: true } }),
+      this.prisma.enrollment.findFirst({ where: { courseId, studentId }, select: { id: true } }),
+    ]);
+    if (!course) throw new NotFoundException(`الدورة برقم ${courseId} غير موجودة`);
+    if (!student || !enrollment) throw new NotFoundException('الطالب غير مسجل في هذه الدورة');
+    if (!lesson) throw new NotFoundException('المحاضرة غير موجودة في هذه الدورة');
+  }
+
+  private attendanceUpsert(studentId: number, lessonId: number, status: AttendanceStatus) {
+    const isCompleted = status === AttendanceStatus.PRESENT;
+    return this.prisma.lessonProgress.upsert({
+      where: { studentId_lessonId: { studentId, lessonId } },
+      create: { studentId, lessonId, isCompleted, completedAt: isCompleted ? new Date() : null },
+      update: { isCompleted, completedAt: isCompleted ? new Date() : null },
+    });
+  }
+
+  async updateLessonAttendance(
+    courseId: number, studentId: number, lessonId: number, userId: number, role: Role, dto: UpdateAttendanceDto,
+  ) {
+    await this.checkTeacherOrAdminPermission(courseId, userId, role);
+    await this.validateAttendanceTarget(courseId, studentId, lessonId);
+    const attendance = await this.attendanceUpsert(studentId, lessonId, dto.status);
+    return { message: 'تم تحديث حضور الطالب بنجاح', attendance };
+  }
+
+  async updateBulkLessonAttendance(
+    courseId: number, studentId: number, userId: number, role: Role, dto: BulkAttendanceDto,
+  ) {
+    await this.checkTeacherOrAdminPermission(courseId, userId, role);
+    const lessonIds = dto.attendances.map((entry) => entry.lessonId);
+    if (new Set(lessonIds).size !== lessonIds.length) {
+      throw new BadRequestException('لا يمكن تكرار المحاضرة في طلب التحضير الجماعي');
+    }
+    await Promise.all(lessonIds.map((lessonId) => this.validateAttendanceTarget(courseId, studentId, lessonId)));
+    const records = await this.prisma.$transaction(
+      dto.attendances.map((entry) => this.attendanceUpsert(studentId, entry.lessonId, entry.status)),
+    );
+    return { message: 'تم تحديث حضور الطالب في المحاضرات المحددة', updatedCount: records.length, attendances: records };
   }
 
   /**

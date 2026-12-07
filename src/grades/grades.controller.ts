@@ -18,6 +18,7 @@ import { AuthRollGuard } from 'src/auth/guards/auth-roll.guard';
 import { userRoles } from 'src/auth/decorators/user_roll.decorator';
 import { CurrentUser } from 'src/auth/decorators/current-user.decorator';
 import * as types from 'src/utils/types';
+import { BulkAttendanceDto, UpdateAttendanceDto } from './dto/attendance.dto';
 
 @ApiTags('grades')
 @ApiBearerAuth('JWT-auth')
@@ -125,5 +126,30 @@ export class GradesController {
       user.role,
       dto,
     );
+  }
+
+  @Patch('courses/:courseId/students/:studentId/lessons/:lessonId/attendance')
+  @userRoles(Role.ADMIN, Role.OWNER)
+  @ApiOperation({ summary: 'تحديث حضور طالب في محاضرة واحدة' })
+  updateLessonAttendance(
+    @Param('courseId', ParseIntPipe) courseId: number,
+    @Param('studentId', ParseIntPipe) studentId: number,
+    @Param('lessonId', ParseIntPipe) lessonId: number,
+    @Body() dto: UpdateAttendanceDto,
+    @CurrentUser() user: types.JwtPayloadType,
+  ) {
+    return this.gradesService.updateLessonAttendance(courseId, studentId, lessonId, user.id, user.role, dto);
+  }
+
+  @Post('courses/:courseId/students/:studentId/attendance/bulk')
+  @userRoles(Role.ADMIN, Role.OWNER)
+  @ApiOperation({ summary: 'تحديث حضور طالب في عدة محاضرات دفعة واحدة' })
+  updateBulkLessonAttendance(
+    @Param('courseId', ParseIntPipe) courseId: number,
+    @Param('studentId', ParseIntPipe) studentId: number,
+    @Body() dto: BulkAttendanceDto,
+    @CurrentUser() user: types.JwtPayloadType,
+  ) {
+    return this.gradesService.updateBulkLessonAttendance(courseId, studentId, user.id, user.role, dto);
   }
 }
