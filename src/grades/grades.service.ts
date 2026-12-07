@@ -63,16 +63,29 @@ export class GradesService {
     return 'F';
   }
 
-  private async validateAttendanceTarget(courseId: number, studentId: number, lessonId: number) {
-    const [course, student, lesson, enrollment] = await Promise.all([
+  private async validateAttendanceTarget(courseId: number, studentIdOrUserId: number, lessonId: number) {
+    const [course, studentById, studentByUserId, lesson] = await Promise.all([
       this.prisma.course.findUnique({ where: { id: courseId }, select: { id: true } }),
-      this.prisma.student.findUnique({ where: { id: studentId }, select: { id: true } }),
+      this.prisma.student.findUnique({ where: { id: studentIdOrUserId }, select: { id: true } }),
+      this.prisma.student.findUnique({ where: { userId: studentIdOrUserId }, select: { id: true } }),
       this.prisma.lesson.findFirst({ where: { id: lessonId, module: { courseId } }, select: { id: true } }),
-      this.prisma.enrollment.findFirst({ where: { courseId, studentId }, select: { id: true } }),
     ]);
     if (!course) throw new NotFoundException(`الدورة برقم ${courseId} غير موجودة`);
-    if (!student || !enrollment) throw new NotFoundException('الطالب غير مسجل في هذه الدورة');
     if (!lesson) throw new NotFoundException('المحاضرة غير موجودة في هذه الدورة');
+
+    const studentIds = [...new Set([studentById?.id, studentByUserId?.id].filter((id): id is number => id !== undefined))];
+    if (!studentIds.length) throw new NotFoundException('الطالب غير موجود');
+    const enrollments = await this.prisma.enrollment.findMany({
+      where: { courseId, studentId: { in: studentIds } },
+      select: { studentId: true },
+    });
+    if (!enrollments.length) throw new BadRequestException('الطالب غير مسجل في هذه الدورة');
+
+    // Prefer the Student primary key when both identifiers happen to resolve.
+    const matchedStudentId = enrollments.some((entry) => entry.studentId === studentById?.id)
+      ? studentById!.id
+      : enrollments[0].studentId;
+    return matchedStudentId;
   }
 
   private attendanceUpsert(studentId: number, lessonId: number, status: AttendanceStatus) {
@@ -88,8 +101,8 @@ export class GradesService {
     courseId: number, studentId: number, lessonId: number, userId: number, role: Role, dto: UpdateAttendanceDto,
   ) {
     await this.checkTeacherOrAdminPermission(courseId, userId, role);
-    await this.validateAttendanceTarget(courseId, studentId, lessonId);
-    const attendance = await this.attendanceUpsert(studentId, lessonId, dto.status);
+    const canonicalStudentId = await this.validateAttendanceTarget(courseId, studentId, lessonId);
+    const attendance = await this.attendanceUpsert(canonicalStudentId, lessonId, dto.status);
     return { message: 'تم تحديث حضور الطالب بنجاح', attendance };
   }
 
@@ -101,9 +114,15 @@ export class GradesService {
     if (new Set(lessonIds).size !== lessonIds.length) {
       throw new BadRequestException('لا يمكن تكرار المحاضرة في طلب التحضير الجماعي');
     }
-    await Promise.all(lessonIds.map((lessonId) => this.validateAttendanceTarget(courseId, studentId, lessonId)));
+    const canonicalStudentIds = await Promise.all(
+      lessonIds.map((lessonId) => this.validateAttendanceTarget(courseId, studentId, lessonId)),
+    );
+    const canonicalStudentId = canonicalStudentIds[0];
+    if (canonicalStudentIds.some((id) => id !== canonicalStudentId)) {
+      throw new BadRequestException('معرّف الطالب لا يتطابق مع تسجيله في المقرر');
+    }
     const records = await this.prisma.$transaction(
-      dto.attendances.map((entry) => this.attendanceUpsert(studentId, entry.lessonId, entry.status)),
+      dto.attendances.map((entry) => this.attendanceUpsert(canonicalStudentId, entry.lessonId, entry.status)),
     );
     return { message: 'تم تحديث حضور الطالب في المحاضرات المحددة', updatedCount: records.length, attendances: records };
   }
