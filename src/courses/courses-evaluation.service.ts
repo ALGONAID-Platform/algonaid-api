@@ -148,20 +148,32 @@ export class CoursesEvaluationService {
         ? Math.round((submittedAssignments / totalAssignments) * 100)
         : 0;
 
-    const gradedSubmissions = assignments
-      .map((a) => a.submissions?.[0])
-      .filter(
-        (s): s is NonNullable<typeof s> =>
-          !!s && s.status === 'GRADED' && s.score !== null,
-      );
+    // Normalize each graded assignment against its maximum score before
+    // displaying the average as a percentage. Scores are stored as raw points.
+    const gradedAssignmentPercentages = assignments
+      .map((assignment) => {
+        const submission = assignment.submissions?.[0];
+        if (
+          !submission ||
+          submission.status !== 'GRADED' ||
+          submission.score === null ||
+          assignment.maxScore <= 0
+        ) {
+          return null;
+        }
+
+        return Math.min(
+          100,
+          Math.max(0, (submission.score / assignment.maxScore) * 100),
+        );
+      })
+      .filter((percentage): percentage is number => percentage !== null);
 
     const assignmentsAverageScore =
-      gradedSubmissions.length > 0
+      gradedAssignmentPercentages.length > 0
         ? Math.round(
-            gradedSubmissions.reduce(
-              (acc, curr) => acc + (curr.score || 0),
-              0,
-            ) / gradedSubmissions.length,
+            gradedAssignmentPercentages.reduce((sum, percentage) => sum + percentage, 0) /
+              gradedAssignmentPercentages.length,
           )
         : 0;
 
